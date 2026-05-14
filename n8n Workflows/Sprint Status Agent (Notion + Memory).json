@@ -1,0 +1,311 @@
+{
+  "name": "Sprint Status Agent (Notion + Memory)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sprint-report",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "f6c6b364-93ce-45af-a0a3-ba77b1e2c3ae",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "sprint-report-wh"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.all()[0].json;\nconst question = item.question || (item.body && item.body.question) || '';\nconst sprint = item.sprint || (item.body && item.body.sprint) || 'current';\nreturn [{ json: { question, sprint, mode: question ? 'question' : 'report' } }];"
+      },
+      "id": "9a3b4aa9-777c-48e3-a2aa-9218bd2bbd23",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "getAll",
+        "databaseId": {
+          "__rl": true,
+          "value": "35c0f9ea-eb67-80c6-adfa-c296bf3daf7f",
+          "mode": "id"
+        },
+        "returnAll": true,
+        "options": {}
+      },
+      "id": "c9b32d75-d60e-4afe-ab6c-4e95a2f922ee",
+      "name": "Notion - Sprint Tasks",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "I18SpicweGKDSQYZ",
+          "name": "Notion account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst query = $('Parse Input').all()[0].json;\n\nconst tasks = items.map(item => {\n  const p = item.json.properties || item.json;\n  return {\n    name: p.Name?.title?.[0]?.plain_text || p.Name || p.name || p.property_name || p.Task || 'Untitled',\n    status: p.Status?.select?.name || p.Status?.status?.name || p.Status || p.property_status || 'Unknown',\n    assignee: p.Assignee?.people?.[0]?.name || p.Assignee || p.Owner || p.property_assignee || 'Unassigned',\n    priority: p.Priority?.select?.name || p.Priority || p.property_priority || 'Medium',\n    sprint: p.Sprint?.select?.name || p.Sprint?.number || p.Sprint || p.property_sprint || 'Current',\n    dueDate: p['Due Date']?.date?.start || p['Due Date'] || p.Due || p.property_due_date || '',\n    lastEdited: item.json.last_edited_time || '',\n    tags: Array.isArray(p.Tags?.multi_select) ? p.Tags.multi_select.map(t => t.name || t) : (p.property_tags || [])\n  };\n});\n\nconst statusCounts = {};\ntasks.forEach(t => { statusCounts[t.status] = (statusCounts[t.status] || 0) + 1; });\n\nconst blocked = tasks.filter(t => t.status.toLowerCase().includes('block') || t.status.toLowerCase().includes('stuck') || t.status.toLowerCase().includes('impediment'));\n\nconst overdue = tasks.filter(t => t.dueDate && new Date(t.dueDate) < new Date());\n\nreturn [{\n  json: { question: query.question, mode: query.mode, sprint: query.sprint, total: tasks.length, statusCounts, tasks: JSON.stringify(tasks, null, 2), blocked: JSON.stringify(blocked, null, 2), overdue: JSON.stringify(overdue, null, 2), blockedNames: blocked.map(t => t.name), today: new Date().toISOString().split('T')[0] }\n}];\n"
+      },
+      "id": "66afed6b-5488-4d2a-a5ea-689f11b38844",
+      "name": "Process Sprint Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.all()[0].json;\nconst staticData = $getWorkflowStaticData('global');\n\n// Load history\nconst history = staticData.weeklySnapshots || [];\n\n// Current snapshot\nconst snapshot = {\n  date: data.today,\n  total: data.total,\n  statusCounts: data.statusCounts,\n  blockedNames: data.blockedNames\n};\n\n// Find stuck tasks (blocked in previous weeks too)\nconst stuckTasks = [];\nif (history.length > 0) {\n  data.blockedNames.forEach(name => {\n    const weeksBlocked = history.filter(w => (w.blockedNames || []).includes(name)).length;\n    if (weeksBlocked > 0) {\n      stuckTasks.push({ name, weeksBlocked: weeksBlocked + 1 });\n    }\n  });\n}\n\n// Week-over-week comparison\nlet trend = 'No previous data yet. This is the first snapshot.';\nif (history.length > 0) {\n  const last = history[history.length - 1];\n  const donePrev = last.statusCounts['Done'] || last.statusCounts['Completed'] || 0;\n  const doneNow = data.statusCounts['Done'] || data.statusCounts['Completed'] || 0;\n  trend = `Previous (${last.date}): ${last.total} tasks, ${donePrev} done. Current (${data.today}): ${data.total} tasks, ${doneNow} done. Velocity delta: ${doneNow - donePrev}.`;\n}\n\n// Save snapshot (keep last 12 weeks)\nhistory.push(snapshot);\nif (history.length > 12) history.shift();\nstaticData.weeklySnapshots = history;\n\nreturn [{\n  json: {\n    ...data,\n    stuckTasks: JSON.stringify(stuckTasks),\n    trend,\n    historyWeeks: history.length,\n    recentHistory: JSON.stringify(history.slice(-4), null, 2)\n  }\n}];"
+      },
+      "id": "441be0c9-b910-4eba-a626-8f032405a41d",
+      "name": "Memory Manager",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a Sprint Analysis Agent. Use the ReACT pattern.\n\nTHOUGHT 1: What is the current sprint health?\nACTION 1: Examine status breakdown and completion rate.\nOBSERVATION 1: [analyze the data below]\n\nTHOUGHT 2: What are the blockers and risks?\nACTION 2: Identify blocked tasks, overdue items, and stuck tasks.\nOBSERVATION 2: [analyze blockers]\n\nTHOUGHT 3: What are the week-over-week trends?\nACTION 3: Compare current data with historical snapshots.\nOBSERVATION 3: [analyze trends]\n\nTHOUGHT 4: What are the risk flags?\nACTION 4: Assess delivery risks based on blockers, velocity, and deadlines.\nOBSERVATION 4: [assess risks]\n\nProvide your analysis in this format:\n\n## Sprint Health: HEALTHY / AT RISK / CRITICAL\n## Key Metrics\n- Total: X tasks\n- Completion: X%\n- Blocked: X tasks\n- Overdue: X tasks\n## Blockers\n1. ...\n## Stuck Items (multi-sprint)\n1. ...\n## Risk Flags\n- 🔴 HIGH: ...\n- 🟡 MEDIUM: ...\n## Velocity Trend\n...\n\n{{ $json.question ? 'ALSO ANSWER THIS QUESTION: ' + $json.question : '' }}\n\n---\nDATA:\nDate: {{ $json.today }}\nTotal Tasks: {{ $json.total }}\nStatus Breakdown: {{ JSON.stringify($json.statusCounts) }}\nBlocked Tasks: {{ $json.blocked }}\nOverdue Tasks: {{ $json.overdue }}\nStuck Tasks (multi-week): {{ $json.stuckTasks }}\nWeek-over-Week: {{ $json.trend }}\nHistory ({{ $json.historyWeeks }} weeks): {{ $json.recentHistory }}"
+      },
+      "id": "78542345-d30a-449f-9f86-d83c7e271911",
+      "name": "Sprint Analyzer Agent",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "id": "dc2d0854-cd39-452e-bb67-52f1acbecd56",
+      "name": "LLM - Analyzer",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        224
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "MaRGQlS2Gn1mnXtF",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const mem = $('Memory Manager').all()[0].json;\nconst analysis = $input.all()[0].json;\nreturn [{\n  json: {\n    question: mem.question,\n    mode: mem.mode,\n    today: mem.today,\n    total: mem.total,\n    tasks: mem.tasks,\n    statusCounts: mem.statusCounts,\n    trend: mem.trend,\n    stuckTasks: mem.stuckTasks,\n    recentHistory: mem.recentHistory,\n    sprintAnalysis: analysis.text || analysis.output || JSON.stringify(analysis)\n  }\n}];"
+      },
+      "id": "8e4583f1-0be7-43bc-ba86-afac49f1ab34",
+      "name": "Store Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a Report Generator Agent. Use the ReACT pattern to synthesize a professional weekly sprint status report.\n\nTHOUGHT 1: What key information should be in the executive summary?\nACTION 1: Distill the sprint analysis into 2-3 key takeaways.\nOBSERVATION 1: [your findings]\n\nTHOUGHT 2: What action items should stakeholders take?\nACTION 2: Create prioritized action items from the analysis.\nOBSERVATION 2: [your findings]\n\nGenerate the FINAL REPORT:\n\n# Weekly Sprint Status Report\n## Date: [date]\n\n## Executive Summary\n(2-3 sentences)\n\n## Sprint Dashboard\n| Metric | Value |\n|--------|-------|\n| Total Tasks | X |\n| Completed | X |\n| In Progress | X |\n| Blocked | X |\n| Overdue | X |\n\n## 🔴 Blockers & Risks\n1. ...\n\n## 📈 Velocity Trend\n...\n\n## ⚠️ Items Stuck > 1 Sprint\n1. ...\n\n## ✅ Completed This Week\n1. ...\n\n## 🎯 Action Items\n1. [URGENT] ...\n2. [HIGH] ...\n3. [MEDIUM] ...\n\n{{ $json.question ? '## 💬 Answer to Your Question\\nQuestion: ' + $json.question + '\\nAnswer: [provide detailed answer using all available data and history]' : '' }}\n\n---\nSPRINT ANALYSIS:\n{{ $json.sprintAnalysis }}\n\nALL TASKS:\n{{ $json.tasks }}\n\nTREND:\n{{ $json.trend }}\n\nHISTORY:\n{{ $json.recentHistory }}"
+      },
+      "id": "d2d1bf49-95a1-4ac9-92b9-c8ac88436098",
+      "name": "Report Generator Agent",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        1568,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "ba51e426-32c8-439c-8dd6-b66ab1c86ccb",
+      "name": "LLM - Reporter",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [
+        1488,
+        224
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "MaRGQlS2Gn1mnXtF",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const mem = $('Memory Manager').all()[0].json;\nconst analysis = $('Store Analysis').all()[0].json;\nconst report = $input.all()[0].json;\nreturn [{\n  json: {\n    report: report.text || report.output || JSON.stringify(report),\n    sprintAnalysis: analysis.sprintAnalysis,\n    statusCounts: mem.statusCounts,\n    trend: mem.trend,\n    historyWeeks: mem.historyWeeks\n  }\n}];"
+      },
+      "id": "582c148c-6339-4684-b368-54620af7708b",
+      "name": "Format Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "Notion - Sprint Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - Sprint Tasks": {
+      "main": [
+        [
+          {
+            "node": "Process Sprint Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Sprint Data": {
+      "main": [
+        [
+          {
+            "node": "Memory Manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Memory Manager": {
+      "main": [
+        [
+          {
+            "node": "Sprint Analyzer Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Analyzer": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Sprint Analyzer Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sprint Analyzer Agent": {
+      "main": [
+        [
+          {
+            "node": "Store Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Analysis": {
+      "main": [
+        [
+          {
+            "node": "Report Generator Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM - Reporter": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Report Generator Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report Generator Agent": {
+      "main": [
+        [
+          {
+            "node": "Format Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "b8db061a-32cc-4ad6-8370-92a02372195a",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "6423b73c2290e6d93044aba16ef82f48f826f40959ba0ae75b4b31be6f060234"
+  },
+  "id": "Buzg09CEC2L80xa0",
+  "tags": []
+}
