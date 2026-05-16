@@ -1,0 +1,15 @@
+# Ignore Python virtual environments anywhere in the repo
+.venv/
+**/.venv/
+venv/
+env/
+
+# Byte-compiled / cache
+__pycache__/
+.pytest_cache/
+
+# macOS
+.DS_Store
+
+# Editor directories
+.vscode/
